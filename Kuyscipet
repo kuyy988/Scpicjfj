@@ -1,0 +1,467 @@
+--[[ 
+    🔥 โฟวิลเองV2 — All-in-One (UI แดง + Lock Head + ESP + Speed/Jump Sliders)
+    รองรับตัวรันยอดนิยม/เดลต้า (Mobile/PC)
+    - ปุ่มเปิด/ปิด: ล็อกหัว, ESP
+    - สไลด์บาร์: วิ่งเร็ว (WalkSpeed), กระโดดสูง (JumpPower)
+    - เล็งเฉพาะศัตรู "ด้านหน้า" กล้อง (ในมุมมอง) เพื่อให้ล็อกหัวตรงหน้าเท่านั้น
+]]
+
+-- ======= ป้องกันซ้ำ =======
+if getgenv and getgenv().FW_V2_RUNNING then return end
+if getgenv then getgenv().FW_V2_RUNNING = true end
+
+-- ======= Services =======
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- ======= Config เริ่มต้น =======
+local STATE = {
+    Aimlock = false,
+    ESP = true,
+    AimFOV = 9999, -- กะระยะจากจุดกึ่งกลางหน้าจอ (พิกัดจอ)
+    FrontDot = 0.4, -- ค่าความ "อยู่ด้านหน้า" (0.4≈มุม ~66°)
+    Smooth = 0.18, -- ค่าสมูธกล้อง (0=หันห้วน, มากขึ้น=เนียนขึ้น)
+    WalkSpeed = 20,
+    JumpPower = 50
+}
+
+-- ======= Helper: Parent GUI ที่ปลอดภัย =======
+local function getGuiParent()
+    local s, parent = pcall(function()
+        return (gethui and gethui()) or game:FindFirstChildOfClass("CoreGui") or LocalPlayer:WaitForChild("PlayerGui")
+    end)
+    return s and parent or LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- ======= UI สร้างหน้าต่างหลัก =======
+local Gui = Instance.new("ScreenGui")
+Gui.Name = "FW_V2_Gui"
+Gui.ResetOnSpawn = false
+Gui.Parent = getGuiParent()
+
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.Size = UDim2.fromOffset(340, 270)
+Main.Position = UDim2.new(0.5, -170, 0.5, -135)
+Main.BackgroundColor3 = Color3.fromRGB(30, 6, 6)
+Main.Parent = Gui
+
+local Corner = Instance.new("UICorner", Main)
+Corner.CornerRadius = UDim.new(0, 16)
+
+local Stroke = Instance.new("UIStroke", Main)
+Stroke.Thickness = 2
+Stroke.Color = Color3.fromRGB(255, 40, 40)
+
+local TitleBar = Instance.new("Frame")
+TitleBar.Size = UDim2.new(1, 0, 0, 48)
+TitleBar.BackgroundColor3 = Color3.fromRGB(60, 0, 0)
+TitleBar.Parent = Main
+Instance.new("UICorner", TitleBar).CornerRadius = UDim.new(0, 16)
+
+local Title = Instance.new("TextLabel")
+Title.Text = "โฟวิลเองV2 — Lock/ESP/Speed/Jump"
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 16
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.BackgroundTransparency = 1
+Title.Size = UDim2.new(1, -16, 1, 0)
+Title.Position = UDim2.fromOffset(12, 0)
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = TitleBar
+
+-- Drag window
+do
+    local dragging, dragStart, startPos
+    TitleBar.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = i.Position
+            startPos = Main.Position
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local delta = i.Position - dragStart
+            Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+local Body = Instance.new("Frame")
+Body.BackgroundTransparency = 1
+Body.Position = UDim2.new(0, 0, 0, 56)
+Body.Size = UDim2.new(1, 0, 1, -64)
+Body.Parent = Main
+
+local Layout = Instance.new("UIListLayout", Body)
+Layout.FillDirection = Enum.FillDirection.Vertical
+Layout.Padding = UDim.new(0, 10)
+Layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+Layout.VerticalAlignment = Enum.VerticalAlignment.Top
+
+-- ======= UI Utils =======
+local function makeSection(text)
+    local s = Instance.new("TextLabel")
+    s.Text = text
+    s.Font = Enum.Font.GothamSemibold
+    s.TextSize = 14
+    s.TextColor3 = Color3.fromRGB(255, 150, 150)
+    s.BackgroundTransparency = 1
+    s.Size = UDim2.new(1, -24, 0, 20)
+    s.Parent = Body
+    return s
+end
+
+local function makeToggle(name, default, callback)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -24, 0, 38)
+    btn.Text = ""
+    btn.BackgroundColor3 = Color3.fromRGB(45, 0, 0)
+    btn.Parent = Body
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 12)
+    local st = Instance.new("UIStroke", btn)
+    st.Color = Color3.fromRGB(255, 40, 40)
+    st.Thickness = 1
+
+    local label = Instance.new("TextLabel")
+    label.Text = name
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 14
+    label.TextColor3 = Color3.fromRGB(255, 255, 255)
+    label.BackgroundTransparency = 1
+    label.AnchorPoint = Vector2.new(0, .5)
+    label.Position = UDim2.new(0, 12, .5, 0)
+    label.Size = UDim2.new(1, -120, 1, 0)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = btn
+
+    local state = Instance.new("TextLabel")
+    state.Text = default and "ON" or "OFF"
+    state.Font = Enum.Font.GothamBold
+    state.TextSize = 14
+    state.TextColor3 = default and Color3.fromRGB(0, 255, 140) or Color3.fromRGB(255, 100, 100)
+    state.BackgroundTransparency = 1
+    state.AnchorPoint = Vector2.new(1, .5)
+    state.Position = UDim2.new(1, -12, .5, 0)
+    state.Size = UDim2.fromOffset(80, 20)
+    state.Parent = btn
+
+    local val = default
+    btn.MouseButton1Click:Connect(function()
+        val = not val
+        state.Text = val and "ON" or "OFF"
+        state.TextColor3 = val and Color3.fromRGB(0, 255, 140) or Color3.fromRGB(255, 100, 100)
+        if callback then
+            task.spawn(callback, val)
+        end
+    end)
+
+    -- init
+    task.defer(function()
+        if callback then callback(default) end
+    end)
+
+    return {
+        set = function(v)
+            val = v
+            state.Text = v and "ON" or "OFF"
+            state.TextColor3 = v and Color3.fromRGB(0, 255, 140) or Color3.fromRGB(255, 100, 100)
+            if callback then callback(v) end
+        end,
+        get = function() return val end
+    }
+end
+
+local function makeSlider(name, minV, maxV, default, onChange)
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.new(1, -24, 0, 56)
+    holder.BackgroundColor3 = Color3.fromRGB(45, 0, 0)
+    holder.Parent = Body
+    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 12)
+    local st = Instance.new("UIStroke", holder)
+    st.Color = Color3.fromRGB(255, 40, 40); st.Thickness = 1
+
+    local title = Instance.new("TextLabel")
+    title.Text = string.format("%s  (%d–%d)", name, minV, maxV)
+    title.Font = Enum.Font.Gotham
+    title.TextSize = 14
+    title.TextColor3 = Color3.fromRGB(255,255,255)
+    title.BackgroundTransparency = 1
+    title.AnchorPoint = Vector2.new(0, 0)
+    title.Position = UDim2.fromOffset(12, 6)
+    title.Size = UDim2.new(1, -24, 0, 20)
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = holder
+
+    local valueLabel = Instance.new("TextLabel")
+    valueLabel.Text = tostring(default)
+    valueLabel.Font = Enum.Font.GothamBold
+    valueLabel.TextSize = 14
+    valueLabel.TextColor3 = Color3.fromRGB(255,200,200)
+    valueLabel.BackgroundTransparency = 1
+    valueLabel.AnchorPoint = Vector2.new(1, 0)
+    valueLabel.Position = UDim2.new(1, -12, 0, 6)
+    valueLabel.Size = UDim2.fromOffset(60, 20)
+    valueLabel.Parent = holder
+
+    local bar = Instance.new("Frame")
+    bar.BackgroundColor3 = Color3.fromRGB(70,0,0)
+    bar.Size = UDim2.new(1, -24, 0, 8)
+    bar.Position = UDim2.new(0, 12, 0, 36)
+    bar.Parent = holder
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 6)
+
+    local fill = Instance.new("Frame")
+    fill.BackgroundColor3 = Color3.fromRGB(255, 40, 40)
+    fill.Size = UDim2.new(0, 0, 1, 0)
+    fill.Parent = bar
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(0, 6)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(16, 16)
+    knob.AnchorPoint = Vector2.new(.5, .5)
+    knob.Position = UDim2.new(0, 0, .5, 0)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 140, 140)
+    knob.Parent = bar
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local dragging = false
+    local current = default
+
+    local function setFromX(px)
+        px = math.clamp(px, 0, bar.AbsoluteSize.X)
+        local alpha = px / bar.AbsoluteSize.X
+        local v = math.floor(minV + (maxV - minV) * alpha + 0.5)
+        current = v
+        valueLabel.Text = tostring(v)
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        knob.Position = UDim2.new(alpha, 0, .5, 0)
+        if onChange then onChange(v) end
+    end
+
+    local function setValue(v)
+        v = math.clamp(v, minV, maxV)
+        local alpha = (v - minV) / (maxV - minV)
+        current = v
+        valueLabel.Text = tostring(v)
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        knob.Position = UDim2.new(alpha, 0, .5, 0)
+        if onChange then onChange(v) end
+    end
+
+    bar.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            setFromX((i.Position.X - bar.AbsolutePosition.X))
+        end
+    end)
+    bar.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            setFromX(i.Position.X - bar.AbsolutePosition.X)
+        end
+    end)
+
+    -- init after layout
+    task.delay(0.1, function() setValue(default) end)
+
+    return { set = setValue, get = function() return current end }
+end
+
+-- ======= ESP (Highlight) =======
+local ESPFolder = Instance.new("Folder")
+ESPFolder.Name = "FW_V2_ESPFOLDER"
+ESPFolder.Parent = Gui
+
+local function applyESP(char)
+    if not STATE.ESP or not char then return end
+    if char:FindFirstChildOfClass("Highlight") then return end
+    local h = Instance.new("Highlight")
+    h.Name = "FW_V2_Highlight"
+    h.FillTransparency = 1
+    h.OutlineTransparency = 0
+    h.OutlineColor = Color3.fromRGB(255, 60, 60)
+    h.Parent = char
+end
+
+local function removeESP(char)
+    if not char then return end
+    local h = char:FindFirstChild("FW_V2_Highlight")
+    if h then h:Destroy() end
+end
+
+local function refreshESPFor(player)
+    if player == LocalPlayer then return end
+    if not player.Character then return end
+    if STATE.ESP then applyESP(player.Character) else removeESP(player.Character) end
+end
+
+Players.PlayerAdded:Connect(function(p)
+    p.CharacterAdded:Connect(function()
+        task.wait(0.2)
+        refreshESPFor(p)
+    end)
+end)
+for _,p in ipairs(Players:GetPlayers()) do
+    if p ~= LocalPlayer then
+        if p.Character then refreshESPFor(p) end
+        p.CharacterAdded:Connect(function() task.wait(0.2); refreshESPFor(p) end)
+    end
+end
+
+-- ======= Lock Head =======
+local CurrentTarget
+
+local function isOnScreen(pos3)
+    local v2, on = Camera:WorldToViewportPoint(pos3)
+    return on, Vector2.new(v2.X, v2.Y)
+end
+
+local function inFront(headPos)
+    local dir = (headPos - Camera.CFrame.Position).Unit
+    local dot = dir:Dot(Camera.CFrame.LookVector)
+    return dot >= STATE.FrontDot
+end
+
+local function getClosestFrontTarget()
+    local mousePos = UserInputService:GetMouseLocation()
+    local best, bestDist
+    bestDist = math.huge
+    for _,p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then
+            local head = p.Character:FindFirstChild("Head")
+            local hum = p.Character:FindFirstChildOfClass("Humanoid")
+            if head and hum and hum.Health > 0 then
+                if inFront(head.Position) then
+                    local on, screen = isOnScreen(head.Position)
+                    if on then
+                        local d = (screen - mousePos).Magnitude
+                        if d < (STATE.AimFOV) and d < bestDist then
+                            best, bestDist = head, d
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+RunService.RenderStepped:Connect(function()
+    if not STATE.Aimlock then return end
+    -- หาเป้าหมายด้านหน้าที่ใกล้สุด
+    if (not CurrentTarget) or (not CurrentTarget.Parent) then
+        CurrentTarget = getClosestFrontTarget()
+    end
+
+    if CurrentTarget and CurrentTarget.Parent then
+        -- สมูธกล้องหาหัว
+        local targetPos = CurrentTarget.Position
+        local camCF = Camera.CFrame
+        local goalCF = CFrame.new(camCF.Position, targetPos)
+        if STATE.Smooth > 0 then
+            local newLook = camCF:ToObjectSpace(goalCF)
+            local lerpCF = camCF:Lerp(goalCF, STATE.Smooth)
+            Camera.CFrame = lerpCF
+        else
+            Camera.CFrame = goalCF
+        end
+
+        -- ถ้าเป้าหมายไม่อยู่ข้างหน้าแล้ว ให้หาใหม่
+        if not inFront(targetPos) then
+            CurrentTarget = nil
+        end
+    else
+        CurrentTarget = nil
+    end
+end)
+
+-- ======= ปรับ WalkSpeed/JumpPower =======
+local function applyMoveStats()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    pcall(function()
+        hum.WalkSpeed = STATE.WalkSpeed
+        hum.UseJumpPower = true
+        hum.JumpPower = STATE.JumpPower
+    end)
+end
+
+LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(0.5)
+    applyMoveStats()
+end)
+RunService.Heartbeat:Connect(function()
+    -- คอยย้ำค่าบ้าง กันเกมรีเซ็ต
+    applyMoveStats()
+end)
+
+-- ======= วาด UI ส่วนควบคุม =======
+makeSection("TOGGLES")
+local tAim = makeToggle("ล็อกหัว (Aimlock)", STATE.Aimlock, function(v)
+    STATE.Aimlock = v
+    if not v then CurrentTarget = nil end
+end)
+
+local tESP = makeToggle("ESP (Highlight สีแดง)", STATE.ESP, function(v)
+    STATE.ESP = v
+    for _,p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then
+            if v then applyESP(p.Character) else removeESP(p.Character) end
+        end
+    end
+end)
+
+makeSection("MOVEMENT (SLIDERS)")
+local sSpeed = makeSlider("วิ่งเร็ว (WalkSpeed)", 8, 200, STATE.WalkSpeed, function(v)
+    STATE.WalkSpeed = v
+    applyMoveStats()
+end)
+local sJump = makeSlider("กระโดดสูง (JumpPower)", 20, 300, STATE.JumpPower, function(v)
+    STATE.JumpPower = v
+    applyMoveStats()
+end)
+
+makeSection("NOTICE")
+do
+    local tip = Instance.new("TextLabel")
+    tip.Size = UDim2.new(1, -24, 0, 32)
+    tip.BackgroundTransparency = 1
+    tip.Font = Enum.Font.Gotham
+    tip.TextSize = 12
+    tip.TextColor3 = Color3.fromRGB(255, 190, 190)
+    tip.TextWrapped = true
+    tip.Text = "ล็อกหัวจะโฟกัสเฉพาะตัวที่ 'อยู่ด้านหน้า' กล้องและอยู่ในจอ • ESP ใช้ Highlight สีแดง"
+    tip.Parent = Body
+end
+
+-- ======= ปุ่มซ่อน/โชว์ UI (RightAlt) =======
+local hidden = false
+UserInputService.InputBegan:Connect(function(i,gp)
+    if gp then return end
+    if i.KeyCode == Enum.KeyCode.RightAlt then
+        hidden = not hidden
+        Main.Visible = not hidden
+    end
+end)
+
+-- เปิดตัวเล็ก ๆ
+do
+    Main.Size = UDim2.fromOffset(340, 0)
+    local t = TweenService:Create(Main, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = UDim2.fromOffset(340, 270)})
+    t:Play()
+end
